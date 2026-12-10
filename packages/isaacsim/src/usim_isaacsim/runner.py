@@ -41,6 +41,8 @@ def run(
                 'preview_hz',
                 'physics_dt',
                 'lidar_mode',
+                'gaussian_tonemapping',
+                'gaussian_sorting',
             )
         }
         options['contact_out'] = str(port.contact_out.resolve()) if port.contact_out else None

@@ -107,6 +107,36 @@ IsaacSimulator().run(
 )
 ```
 
+### Gaussian-splat worlds
+
+`simulate --world` also accepts a USDZ package with a default prim. Its geometry
+must use metres and Z-up coordinates, like an unpackaged USD world. Gaussian
+splats only supply appearance: the composed world must already contain separate
+collision geometry (for example, an invisible static USD mesh with
+`UsdPhysics.CollisionAPI`). A package with its own collider needs no wrapper.
+For a visual-only asset, provide a local USD wrapper with the visual reference
+and an aligned collider; a ground plane alone cannot collide with walls.
+
+```sh
+usim simulate --backend isaacsim --world assets/scene.usdz \
+  --robot-urdf assets/mobile.urdf --headless \
+  --initial-position 0 0 0.15 --initial-yaw 0 \
+  --gaussian-tonemapping --gaussian-sorting rayHitDistance
+```
+
+`--gaussian-tonemapping` sets RTX's Gaussian `skipTonemapping/enabled` to false;
+`--no-gaussian-tonemapping` explicitly sets it to true. `--gaussian-sorting`
+sets the `sortingModeHint` on non-instanced, loaded `ParticleField3DGaussianSplat`
+prims under the environment. The choices are `zDepth`, `cameraDistance`, and
+`rayHitDistance`. The override does not rewrite the source USD/USDZ. Omitting
+these flags preserves the renderer defaults and authored field hints.
+The Python equivalents are
+`IsaacSimulator(gaussian_tonemapping=True, gaussian_sorting='rayHitDistance')`.
+
+These options can mitigate artifacts in NVIDIA's SH-optimized [NuRec worlds](https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-NuRec) with Isaac Sim 6.1. Renderer support and
+collision geometry depend on the asset; this does not enable runtime PPISP
+variants or download data.
+
 ## Worker process
 
 ### Indexed world residency

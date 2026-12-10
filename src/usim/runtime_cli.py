@@ -102,6 +102,13 @@ def run(args) -> None:
         gazebo_options['lidar'] = GazeboLidarConfig(
             link_name=lidar_link, frame_name=lidar_frame, topic=lidar_topic, **lidar_options
         )
+    isaac_gaussian_options = {
+        name: getattr(args, name)
+        for name in ('gaussian_tonemapping', 'gaussian_sorting')
+        if getattr(args, name, None) is not None
+    }
+    if backend != 'isaacsim' and isaac_gaussian_options:
+        raise ValueError('Gaussian rendering options require --backend isaacsim')
     backend_options = gazebo_options
     if backend == 'isaacsim':
         backend_options = dict(
@@ -110,6 +117,7 @@ def run(args) -> None:
             camera_prim_path=args.camera_prim_path,
             ground_name=args.ground_name,
             contact_out=args.contact_out,
+            **isaac_gaussian_options,
         )
     runner = create_runner(backend, **backend_options)
     if not getattr(args, 'stop_on_stdin', False):
@@ -253,5 +261,16 @@ def register(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> N
     simulate.add_argument('--lidar-vertical-samples', type=int)
     simulate.add_argument('--lidar-output-type', choices=('LaserScan', 'PointCloud2'))
     simulate.add_argument('--lidar-sensor-type', choices=('ray', 'gpu_ray'))
+    simulate.add_argument(
+        '--gaussian-tonemapping',
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help='apply (or skip) Isaac RTX tonemapping to Gaussian splats',
+    )
+    simulate.add_argument(
+        '--gaussian-sorting',
+        choices=('zDepth', 'cameraDistance', 'rayHitDistance'),
+        help='override the sorting hint on Isaac world Gaussian splat fields',
+    )
     simulate.set_defaults(handler=run)
     register_world(commands)
