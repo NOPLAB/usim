@@ -39,6 +39,7 @@ def run(
                 'lidar_frame',
                 'residency_radius',
                 'preview_hz',
+                'camera_startup_timeout',
                 'camera_frame_timeout',
                 'physics_dt',
                 'lidar_mode',

@@ -221,12 +221,15 @@ waiting for the first image. Each capture reads the completed RGB/depth pair
 before another render can recycle its buffers. ROS messages retain the SDK's
 completed render timestamp; missing or non-advancing frames are never published.
 
-`IsaacSimulator(camera_frame_timeout=30.0)` sets how many wall-clock seconds
-usim will wait from the first missed capture without a fresh RGB-D pair. The
-budget resets on each successful capture. The worker keeps stepping and rendering
-while waiting, including during cold renderer startup, then raises `RuntimeError`
-if frames remain missing or stale. This setting does not interrupt a blocking SDK
-call or extend `max_seconds` or the worker supervisor's deadlines.
+`IsaacSimulator(camera_startup_timeout=180.0, camera_frame_timeout=30.0)` sets
+wall-clock wait budgets: before the first RGB-D pair, and after capture has begun,
+respectively. Each budget starts at the first miss and resets on the next fresh
+pair. The longer startup budget gives a cold renderer time to produce its first
+buffers. The worker keeps stepping and rendering, then raises `RuntimeError` if
+frames remain missing or stale after the budget. Timeouts are checked between SDK
+calls: they do not interrupt a blocking render, or extend `max_seconds` or the
+worker supervisor's deadlines. Leave enough `max_seconds` for both warm-up and
+capture on a cold renderer.
 `--headless` requests native headless mode. Kit rendering is platform-dependent;
 if its renderer fails to advance, use a visible window or Xvfb on Linux.
 

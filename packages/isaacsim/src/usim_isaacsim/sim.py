@@ -124,6 +124,7 @@ class IsaacSimulator:
         world_index: Path | None = None,
         residency_radius: float = 60.0,
         preview_hz: float = 30.0,
+        camera_startup_timeout: float = 180.0,
         camera_frame_timeout: float = 30.0,
         physics_dt: float = 1 / 60,
         lidar_mode: str = 'physx',
@@ -155,8 +156,13 @@ class IsaacSimulator:
         if not math.isfinite(preview_hz) or preview_hz <= 0:
             raise ValueError('preview_hz must be finite and positive')
         self.preview_hz = preview_hz
-        if not math.isfinite(camera_frame_timeout) or camera_frame_timeout <= 0:
-            raise ValueError('camera_frame_timeout must be finite and positive')
+        for name, timeout in (
+            ('camera_startup_timeout', camera_startup_timeout),
+            ('camera_frame_timeout', camera_frame_timeout),
+        ):
+            if not math.isfinite(timeout) or timeout <= 0:
+                raise ValueError(f'{name} must be finite and positive')
+        self.camera_startup_timeout = camera_startup_timeout
         self.camera_frame_timeout = camera_frame_timeout
         if not math.isfinite(physics_dt) or physics_dt <= 0:
             raise ValueError('physics_dt must be finite and positive')
@@ -664,13 +670,16 @@ def _run(
                         bridge.publish_depth(image.header, depth)
                     last_completed_camera_time = completed_time
                     camera_frames += 1
+            camera_timeout = (
+                port.camera_frame_timeout if camera_frames else port.camera_startup_timeout
+            )
             if (
                 camera_wait_started is not None
-                and time.monotonic() - camera_wait_started >= port.camera_frame_timeout
+                and time.monotonic() - camera_wait_started >= camera_timeout
             ):
                 raise RuntimeError(
                     'Isaac camera produced no new completed RGB-D frame for '
-                    f'{port.camera_frame_timeout:g} seconds'
+                    f'{camera_timeout:g} seconds'
                 )
         if contact_log is not None:
             contact_payload = contact_log.save(port.contact_out)

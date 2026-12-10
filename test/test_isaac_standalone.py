@@ -160,14 +160,15 @@ class StandaloneIsaacTest(unittest.TestCase):
     def test_slow_first_camera_frame_survives_more_than_thirty_empty_attempts(self):
         self.exercise_robot(variant='camera_delayed')
 
-    def test_camera_frame_timeout_defaults_and_rejects_invalid_values(self):
-        self.assertEqual(IsaacSimulator().camera_frame_timeout, 30.0)
-        for timeout in (0, -1, float('inf'), float('nan')):
-            with (
-                self.subTest(timeout=timeout),
-                self.assertRaisesRegex(ValueError, 'camera_frame_timeout'),
-            ):
-                IsaacSimulator(camera_frame_timeout=timeout)
+    def test_camera_timeouts_default_and_reject_invalid_values(self):
+        for name, default in (('camera_startup_timeout', 180.0), ('camera_frame_timeout', 30.0)):
+            self.assertEqual(getattr(IsaacSimulator(), name), default)
+            for timeout in (0, -1, float('inf'), float('nan')):
+                with (
+                    self.subTest(name=name, timeout=timeout),
+                    self.assertRaisesRegex(ValueError, name),
+                ):
+                    IsaacSimulator(**{name: timeout})
 
     def test_custom_robot_runs_without_ros_and_closes(self):
         self.exercise_robot()
@@ -309,6 +310,8 @@ class StandaloneIsaacTest(unittest.TestCase):
             ):
                 rendered_frames[0] += 1
                 if variant == 'camera_delayed' and rendered_frames[0] <= 31:
+                    if rendered_frames[0] == 14:
+                        wall_clock[0] += 90  # Cold native render blocks before buffers are ready.
                     return
                 if variant != 'camera_stale' or cached_frame['rgb'] is None:
                     borrowed_rgb.fill(rendered_frames[0])
