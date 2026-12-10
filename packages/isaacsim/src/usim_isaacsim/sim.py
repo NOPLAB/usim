@@ -124,6 +124,7 @@ class IsaacSimulator:
         world_index: Path | None = None,
         residency_radius: float = 60.0,
         preview_hz: float = 30.0,
+        camera_frame_timeout: float = 30.0,
         physics_dt: float = 1 / 60,
         lidar_mode: str = 'physx',
         optical_frame: str = 'camera_link',
@@ -154,6 +155,9 @@ class IsaacSimulator:
         if not math.isfinite(preview_hz) or preview_hz <= 0:
             raise ValueError('preview_hz must be finite and positive')
         self.preview_hz = preview_hz
+        if not math.isfinite(camera_frame_timeout) or camera_frame_timeout <= 0:
+            raise ValueError('camera_frame_timeout must be finite and positive')
+        self.camera_frame_timeout = camera_frame_timeout
         if not math.isfinite(physics_dt) or physics_dt <= 0:
             raise ValueError('physics_dt must be finite and positive')
         self.physics_dt = physics_dt
@@ -466,14 +470,15 @@ def _run(
         begin = time.monotonic()
         simulation_begin = world.current_time
         print('USIM_ISAAC_RUNNING', flush=True)
-        last_camera = 0.0
+        camera_period = 1 / args.camera_hz
+        next_camera = simulation_begin
+        camera_wait_started = None
         last_preview = -math.inf
         last_completed_camera_time = -math.inf
         last_scan = world.current_time if rtx_lidar is not None else -math.inf
         scan_frames = 0
         steps = 0
         camera_frames = 0
-        empty_camera_frames = 0
         driven_steps = 0
         peak_joint_velocity = [0.0] * len(wheel_indices)
         position, orientation = robot.get_world_pose()
@@ -541,10 +546,14 @@ def _run(
             # Completed-image callbacks run during rendering. Copy their CPU snapshot
             # on this Kit thread before another update can replace borrowed arrays.
             render_time = time.monotonic()
-            publish_camera = render_time - last_camera >= 1 / args.camera_hz
+            capture = camera is not None and world.current_time >= next_camera
+            if capture:
+                # Schedule attempts, not successful publishes. A miss still pumps Kit,
+                # but it cannot turn all subsequent physics steps into capture attempts.
+                slots = 1 + math.floor((world.current_time - next_camera) / camera_period)
+                next_camera += slots * camera_period
             preview = not args.headless and render_time - last_preview >= 1 / port.preview_hz
-            render = preview or (camera is not None and publish_camera)
-            capture = camera is not None and render and publish_camera
+            render = preview or capture
             if camera is not None:
                 camera.pause()
                 if capture:
@@ -623,40 +632,46 @@ def _run(
                 frame = camera.get_current_frame(clone=True)
                 color = frame['rgb']
                 depth = frame['distance_to_image_plane']
+                completed_time = frame['rendering_time']
                 if (
                     color is None
                     or depth is None
                     or np.size(color) == 0
-                    or frame['rendering_time'] <= last_completed_camera_time
+                    or np.size(depth) == 0
+                    or not math.isfinite(completed_time)
+                    or completed_time <= last_completed_camera_time
                 ):
-                    empty_camera_frames += 1
-                    if empty_camera_frames >= 30:
-                        raise RuntimeError(
-                            'Isaac camera produced no new completed RGB-D frame after 30 attempts'
+                    if camera_wait_started is None:
+                        camera_wait_started = time.monotonic()
+                else:
+                    camera_wait_started = None
+                    rgba = np.asarray(color)
+                    if rgba.shape not in (
+                        (args.camera_height, args.camera_width, 3),
+                        (args.camera_height, args.camera_width, 4),
+                    ):
+                        raise RuntimeError(f'unexpected camera frame: {rgba.shape}')
+                    depth = np.asarray(depth)
+                    if depth.shape == (args.camera_height, args.camera_width, 1):
+                        depth = depth[:, :, 0]
+                    if depth.shape != (args.camera_height, args.camera_width):
+                        raise RuntimeError('depth camera frame unavailable')
+                    if bridge is not None:
+                        seconds, nanoseconds = divmod(
+                            round(completed_time * 1_000_000_000), 1_000_000_000
                         )
-                    continue
-                empty_camera_frames = 0
-                rgba = np.asarray(color)
-                if rgba.shape not in (
-                    (args.camera_height, args.camera_width, 3),
-                    (args.camera_height, args.camera_width, 4),
-                ):
-                    raise RuntimeError(f'unexpected camera frame: {rgba.shape}')
-                depth = np.asarray(depth)
-                if depth.shape == (args.camera_height, args.camera_width, 1):
-                    depth = depth[:, :, 0]
-                if depth.shape != (args.camera_height, args.camera_width):
-                    raise RuntimeError('depth camera frame unavailable')
-                if bridge is not None and publish_camera:
-                    seconds, nanoseconds = divmod(
-                        round(frame['rendering_time'] * 1_000_000_000), 1_000_000_000
-                    )
-                    image = bridge.publish_color(Time(sec=seconds, nanosec=nanoseconds), rgba)
-                    bridge.publish_depth(image.header, depth)
-                if publish_camera:
-                    last_camera = render_time
-                last_completed_camera_time = frame['rendering_time']
-                camera_frames += 1
+                        image = bridge.publish_color(Time(sec=seconds, nanosec=nanoseconds), rgba)
+                        bridge.publish_depth(image.header, depth)
+                    last_completed_camera_time = completed_time
+                    camera_frames += 1
+            if (
+                camera_wait_started is not None
+                and time.monotonic() - camera_wait_started >= port.camera_frame_timeout
+            ):
+                raise RuntimeError(
+                    'Isaac camera produced no new completed RGB-D frame for '
+                    f'{port.camera_frame_timeout:g} seconds'
+                )
         if contact_log is not None:
             contact_payload = contact_log.save(port.contact_out)
             contacts_saved = True

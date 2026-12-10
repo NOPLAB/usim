@@ -142,6 +142,9 @@ class StandaloneIsaacTest(unittest.TestCase):
             with self.subTest(rate=rate), self.assertRaisesRegex(ValueError, 'preview_hz'):
                 IsaacSimulator(preview_hz=rate)
 
+    def test_camera_cadence_does_not_depend_on_wall_clock_speed(self):
+        self.exercise_robot(variant='camera_ros', wall_dt=0.75)
+
     def test_custom_physics_step_reaches_native_world(self):
         self.exercise_robot(variant='camera_ros', physics_dt=0.001)
 
@@ -153,6 +156,18 @@ class StandaloneIsaacTest(unittest.TestCase):
 
     def test_stale_completed_camera_frames_fail_instead_of_republishing(self):
         self.exercise_robot(variant='camera_stale')
+
+    def test_slow_first_camera_frame_survives_more_than_thirty_empty_attempts(self):
+        self.exercise_robot(variant='camera_delayed')
+
+    def test_camera_frame_timeout_defaults_and_rejects_invalid_values(self):
+        self.assertEqual(IsaacSimulator().camera_frame_timeout, 30.0)
+        for timeout in (0, -1, float('inf'), float('nan')):
+            with (
+                self.subTest(timeout=timeout),
+                self.assertRaisesRegex(ValueError, 'camera_frame_timeout'),
+            ):
+                IsaacSimulator(camera_frame_timeout=timeout)
 
     def test_custom_robot_runs_without_ros_and_closes(self):
         self.exercise_robot()
@@ -176,6 +191,7 @@ class StandaloneIsaacTest(unittest.TestCase):
         preview_hz=None,
         physics_dt=1 / 60,
         world_tonemap=None,
+        wall_dt=0.25,
     ):
         render_settings = (
             {}
@@ -227,7 +243,9 @@ class StandaloneIsaacTest(unittest.TestCase):
         class App:
             def __init__(self, configuration):
                 self.remaining = (
-                    35
+                    70
+                    if variant == 'camera_delayed'
+                    else 35
                     if variant == 'camera_stale'
                     else 4
                     if variant in ('camera_lifetime', 'camera_ros', 'rtx')
@@ -277,8 +295,8 @@ class StandaloneIsaacTest(unittest.TestCase):
 
         def step_world(**kw):
             actions.append(('step', kw))
-            if variant in ('camera_lifetime', 'camera_ros', 'camera_stale'):
-                wall_clock[0] += 0.25
+            if variant in ('camera_lifetime', 'camera_ros', 'camera_stale', 'camera_delayed'):
+                wall_clock[0] += wall_dt
                 world.current_time += 0.25
             if variant == 'rtx':
                 wall_clock[0] += 0.1
@@ -290,6 +308,8 @@ class StandaloneIsaacTest(unittest.TestCase):
                 and camera_ready.active
             ):
                 rendered_frames[0] += 1
+                if variant == 'camera_delayed' and rendered_frames[0] <= 31:
+                    return
                 if variant != 'camera_stale' or cached_frame['rgb'] is None:
                     borrowed_rgb.fill(rendered_frames[0])
                     cached_frame.update(
@@ -433,7 +453,7 @@ class StandaloneIsaacTest(unittest.TestCase):
                 camera_width=4,
                 camera_height=3,
             )
-            if variant in ('camera_lifetime', 'camera_ros', 'camera_stale'):
+            if variant in ('camera_lifetime', 'camera_ros', 'camera_stale', 'camera_delayed'):
                 config = replace(config, camera_hz=2.0)
             if variant in ('navigation', 'points', 'residency', 'rtx'):
                 config = replace(
@@ -448,7 +468,7 @@ class StandaloneIsaacTest(unittest.TestCase):
                     config = replace(config, lidar_vertical_angles=(0.0, np.pi / 6))
             if variant == 'rtx':
                 config = replace(config, headless=True)
-            if variant in ('points', 'camera_ros', 'rtx'):
+            if variant in ('points', 'camera_ros', 'camera_stale', 'rtx'):
                 from test.test_isaac_runtime import runtime_modules
 
                 modules.update(runtime_modules())
@@ -472,18 +492,18 @@ class StandaloneIsaacTest(unittest.TestCase):
                 patch.dict(
                     sys.modules,
                     modules
-                    if variant in ('points', 'camera_ros', 'rtx')
+                    if variant in ('points', 'camera_ros', 'camera_stale', 'rtx')
                     else {**modules, 'rclpy': None},
                 ),
                 patch('usim_isaacsim.sim.time.monotonic', side_effect=lambda: wall_clock[0]),
                 contextlib.redirect_stdout(output),
             ):
-                if variant in ('points', 'camera_ros', 'rtx'):
+                if variant in ('points', 'camera_ros', 'camera_stale', 'rtx'):
                     from usim.bridges.ros2 import Bridge
 
                     config = replace(config, ros=Ros2Config())
                     bridge = Bridge(
-                        camera_enabled=variant == 'camera_ros',
+                        camera_enabled=variant in ('camera_ros', 'camera_stale'),
                         lidar_enabled=variant in ('points', 'rtx'),
                         lidar_points=variant in ('points', 'rtx'),
                     )
@@ -496,8 +516,20 @@ class StandaloneIsaacTest(unittest.TestCase):
                             robot_prim_path='/World/Custom',
                             preview_hz=30.0 if preview_hz is None else preview_hz,
                             physics_dt=physics_dt,
+                            camera_frame_timeout=5.0 if variant == 'camera_stale' else 30.0,
                             lidar_mode='rtx' if variant == 'rtx' else 'physx',
                         )
+                        if variant == 'camera_stale':
+                            with self.assertRaisesRegex(
+                                RuntimeError, 'no new completed RGB-D frame for 5 seconds'
+                            ):
+                                _run(config, port)
+                            self.assertEqual(wall_clock[0], 6.75)
+                            for topic in ('color', 'depth'):
+                                messages = bridge.publishers[f'/camera/{topic}/image_raw'].messages
+                                self.assertEqual(len(messages), 1)
+                            self.assertEqual(actions[-1], 'close')
+                            return
                         _run(config, port)
                     if variant == 'rtx':
                         assert bridge.points_pub is not None
@@ -534,14 +566,13 @@ class StandaloneIsaacTest(unittest.TestCase):
                         )
                 else:
                     port = IsaacSimulator(robot_prim_path='/World/Custom')
-                    if variant == 'camera_stale':
-                        with self.assertRaises(RuntimeError):
-                            _run(config, port)
+                    if variant == 'camera_delayed':
+                        _run(config, port)
+                        result = json.loads(output.getvalue().splitlines()[-1])
                         self.assertEqual(
-                            sum(isinstance(item, tuple) and item[0] == 'step' for item in actions),
-                            32,
+                            (result['status'], result['camera_frames']), ('finished', 4)
                         )
-                        self.assertEqual(actions[-1], 'close')
+                        self.assertEqual(len(reads), 35)
                         return
                     if variant == 'residency':
                         port.world_index = root / 'index.json'
@@ -618,7 +649,7 @@ class StandaloneIsaacTest(unittest.TestCase):
             ros.spin_once = lambda *args, **kwargs: None
             camera.get_current_frame = lambda **kw: {
                 'rgb': np.zeros((3, 4, 4)),
-                'distance_to_image_plane': np.empty(0),
+                'distance_to_image_plane': np.ones((1, 1)),
                 'rendering_time': 1.0,
             }
             with (

@@ -47,6 +47,7 @@ def test_worker_result_required_and_owned_files_removed(tmp_path, output, passes
         assert data['port']['world_index'] == str((tmp_path / 'index.json').resolve())
         assert data['port']['residency_radius'] == 65.0
         assert data['port']['preview_hz'] == 5.0
+        assert data['port']['camera_frame_timeout'] == 45.0
         assert data['port']['physics_dt'] == 0.001
         assert data['port']['lidar_mode'] == 'rtx'
         assert Path(data['stop_file']).parent == configurations[-1].parent
@@ -60,6 +61,7 @@ def test_worker_result_required_and_owned_files_removed(tmp_path, output, passes
             world_index=index,
             residency_radius=65.0,
             preview_hz=5.0,
+            camera_frame_timeout=45.0,
             physics_dt=0.001,
             lidar_mode='rtx',
         )
