@@ -120,6 +120,8 @@ class IsaacSimulator:
         lidar_mode: str = 'physx',
         optical_frame: str = 'camera_link',
         lidar_frame: str = 'lidar_link',
+        gaussian_tonemapping: bool | None = None,
+        gaussian_sorting: str | None = None,
         python: str = sys.executable,
     ):
         paths = (robot_prim_path, environment_prim_path, camera_prim_path)
@@ -152,6 +154,12 @@ class IsaacSimulator:
         self.lidar_mode = lidar_mode
         self.optical_frame = optical_frame
         self.lidar_frame = lidar_frame
+        if gaussian_sorting not in (None, 'zDepth', 'cameraDistance', 'rayHitDistance'):
+            raise ValueError('Gaussian sorting must be zDepth, cameraDistance or rayHitDistance')
+        if gaussian_tonemapping is not None and not isinstance(gaussian_tonemapping, bool):
+            raise ValueError('Gaussian tonemapping must be a bool or None')
+        self.gaussian_tonemapping = gaussian_tonemapping
+        self.gaussian_sorting = gaussian_sorting
         self.python = python
 
     def run(self, configuration: SimulationConfig, *, stop: Event | None = None) -> None:
@@ -207,6 +215,14 @@ def _run(
             'width': args.camera_width,
             'height': args.camera_height,
             'samples_per_pixel_per_frame': 1,
+            'extra_args': (
+                [
+                    '--/rtx/rtpt/gaussian/skipTonemapping/enabled='
+                    f'{str(not port.gaussian_tonemapping).lower()}'
+                ]
+                if port.gaussian_tonemapping is not None
+                else []
+            ),
         }
     )
     print('USIM_ISAAC_APP_READY', flush=True)
@@ -269,6 +285,12 @@ def _run(
                 )
             residency.update(initial_position)
         stage.Load()
+        if port.gaussian_sorting is not None:
+            environment = stage.GetPrimAtPath(port.environment_prim_path)
+            for prim in Usd.PrimRange(environment) if environment else ():
+                if prim.GetTypeName() == 'ParticleField3DGaussianSplat':
+                    if not prim.GetAttribute('sortingModeHint').Set(port.gaussian_sorting):
+                        raise RuntimeError(f'could not set sorting mode on {prim.GetPath()}')
         if UsdGeom.GetStageUpAxis(stage) != UsdGeom.Tokens.z:
             raise RuntimeError('Isaac world must be Z-up')
         if not math.isclose(UsdGeom.GetStageMetersPerUnit(stage), 1.0):
