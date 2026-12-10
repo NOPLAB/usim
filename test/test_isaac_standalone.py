@@ -157,6 +157,9 @@ class StandaloneIsaacTest(unittest.TestCase):
     def test_custom_robot_runs_without_ros_and_closes(self):
         self.exercise_robot()
 
+    def test_authored_tonemap_is_applied_before_the_world_reference(self):
+        self.exercise_robot(world_tonemap=2)
+
     def test_paired_wheels_receive_synchronized_actions(self):
         self.exercise_robot(paired=True)
 
@@ -166,8 +169,29 @@ class StandaloneIsaacTest(unittest.TestCase):
                 self.exercise_robot(paired=True, invalid=invalid)
 
     def exercise_robot(
-        self, paired=False, invalid=None, variant=None, preview_hz=None, physics_dt=1 / 60
+        self,
+        paired=False,
+        invalid=None,
+        variant=None,
+        preview_hz=None,
+        physics_dt=1 / 60,
+        world_tonemap=None,
     ):
+        render_settings = (
+            {}
+            if world_tonemap is None
+            else {'renderSettings': {'rtx:post:tonemap:op': world_tonemap}}
+        )
+        tonemap_settings = []
+
+        def add_reference(source, target):
+            if not references:
+                expected = (
+                    [] if world_tonemap is None else [('/rtx/post/tonemap/op', world_tonemap)]
+                )
+                self.assertEqual(tonemap_settings, expected)
+            references.append(target)
+
         actions = []
         references = []
         imports = []
@@ -338,17 +362,21 @@ class StandaloneIsaacTest(unittest.TestCase):
                 SingleArticulation=lambda **kw: spawns.append(kw) or robot
             ),
             'isaacsim.core.utils.viewports': dict(set_camera_view=lambda **kw: views.append(kw)),
-            'carb': dict(Float3=lambda *xyz: xyz),
-            'omni.physx': dict(get_physx_scene_query_interface=lambda: NS(raycast_all=cast)),
-            'isaacsim.core.utils.stage': dict(
-                add_reference_to_stage=lambda source, target: references.append(target)
+            'carb': dict(
+                Float3=lambda *xyz: xyz,
+                settings=NS(
+                    get_settings=lambda: NS(set_int=lambda *pair: tonemap_settings.append(pair))
+                ),
             ),
+            'omni.physx': dict(get_physx_scene_query_interface=lambda: NS(raycast_all=cast)),
+            'isaacsim.core.utils.stage': dict(add_reference_to_stage=add_reference),
             'isaacsim.core.utils.types': dict(ArticulationAction=lambda **kw: NS(**kw)),
             'isaacsim.sensors.camera': dict(
                 Camera=lambda *a, **kw: camera_settings.append(kw) or camera
             ),
             'builtin_interfaces.msg': dict(Time=NS),
             'pxr': dict(
+                Sdf=NS(Layer=NS(FindOrOpen=lambda source: NS(customLayerData=render_settings))),
                 Usd=NS(),
                 UsdLux=NS(
                     LightAPI='light',
