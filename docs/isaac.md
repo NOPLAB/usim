@@ -137,6 +137,15 @@ These options can mitigate artifacts in NVIDIA's SH-optimized [NuRec worlds](htt
 collision geometry depend on the asset; this does not enable runtime PPISP
 variants or download data.
 
+When the world root layer authors the integer `rtx:post:tonemap:op` under
+`customLayerData.renderSettings`, usim applies that operator to RTX before
+referencing the world. USD prim references do not carry layer-level render
+settings. Inverse-tonemapped content (for example NuRec Galileo SH-optimized,
+which authors operator `2`) can look washed out if this setting is lost.
+Without a valid authored operator, usim leaves the renderer default unchanged.
+This stage-wide operator is separate from the Gaussian skip-tonemapping flag;
+no other arbitrary Kit settings are imported from the world.
+
 ## Worker process
 
 ### Indexed world residency

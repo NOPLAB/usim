@@ -21,6 +21,14 @@ from usim.simulation import RobotState, SimulationConfig, Velocity, wheel_veloci
 from usim_isaacsim.contacts import ObstacleContactLog
 
 
+def _world_tonemap_operator(layer_data: dict) -> int | None:
+    settings = layer_data.get('renderSettings')
+    if not isinstance(settings, dict):
+        return None
+    operator = settings.get('rtx:post:tonemap:op')
+    return operator if type(operator) is int and 0 <= operator <= 2**31 - 1 else None
+
+
 def _load_ros_python() -> None:
     """Compatibility entry point for the ROS runtime loader."""
     from usim.bridges.ros_runtime import load_ros_python
@@ -227,6 +235,7 @@ def _run(
     )
     print('USIM_ISAAC_APP_READY', flush=True)
     try:
+        import carb
         import numpy as np
         import isaacsim.core.experimental.utils.app as app_utils
         import omni.usd
@@ -243,7 +252,7 @@ def _run(
         from isaacsim.core.prims import SingleArticulation
         from isaacsim.core.utils.stage import add_reference_to_stage
         from isaacsim.core.utils.types import ArticulationAction
-        from pxr import Usd, UsdGeom, UsdPhysics
+        from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
         robot_assets = tempfile.TemporaryDirectory(prefix='urdf-', dir=asset_directory)
         wheel_names = args.left_wheel_joints + args.right_wheel_joints
@@ -265,7 +274,14 @@ def _run(
             raise RuntimeError('robot URDF import failed')
 
         world = World(stage_units_in_meters=1.0, physics_dt=port.physics_dt, rendering_dt=1 / 30)
-        add_reference_to_stage(str(args.world.resolve()), port.environment_prim_path)
+        world_path = str(args.world.resolve())
+        # A prim reference does not compose the source layer's render metadata.
+        # Inverse-tonemapped content needs the same operator on the receiving stage.
+        layer = Sdf.Layer.FindOrOpen(world_path)
+        tonemap_operator = _world_tonemap_operator(layer.customLayerData) if layer else None
+        if tonemap_operator is not None:
+            carb.settings.get_settings().set_int('/rtx/post/tonemap/op', tonemap_operator)
+        add_reference_to_stage(world_path, port.environment_prim_path)
         add_reference_to_stage(str(robot_usd), port.robot_prim_path)
         stage = omni.usd.get_context().get_stage()
         robot_prim = stage.GetPrimAtPath(port.robot_prim_path)
