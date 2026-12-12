@@ -67,7 +67,9 @@ uv run --python 3.12 --extra isaac usim simulate \
 ```
 
 The converter handles only matching static visual/collision boxes. For other
-geometry, supply a collidable, metre-scale Z-up USD world. URDF inputs need
+geometry, supply a collidable, metre-scale Z-up USD world. Converted worlds
+provide static colliders; the runner creates their physics scene. Reconvert
+existing SDF-derived USDs to remove the old duplicate scene. URDF inputs need
 physical collision/inertia and the configured rotating wheel joints. They are
 imported into a temporary native asset directory without changing the source.
 Generated robots use sphere wheel colliders, since imported cylinder colliders

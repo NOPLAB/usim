@@ -48,14 +48,14 @@ def parse_boxes(path: Path) -> list[dict]:
 
 def write_usd(boxes: list[dict], output: Path) -> None:
     """Write a Z-up, metre-scale USD stage with PhysX-ready static colliders."""
-    from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics
+    from pxr import Gf, Usd, UsdGeom, UsdLux, UsdPhysics
 
     stage = Usd.Stage.CreateNew(str(output))
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
     world = UsdGeom.Xform.Define(stage, '/World')
     stage.SetDefaultPrim(world.GetPrim())
-    UsdPhysics.Scene.Define(stage, Sdf.Path('/World/Physics'))
+    # This layer is referenced into the physics scene owned by the runner.
 
     def cube(name, position, size, rgb):
         xform = UsdGeom.Xform.Define(stage, f'/World/{name}')

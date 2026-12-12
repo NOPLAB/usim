@@ -8,7 +8,7 @@ import pytest
 
 from usim_isaacsim.sim import IsaacSimulator
 from usim_isaacsim.world_residency import WorldResidency
-from usim_isaacsim.worlds import parse_boxes
+from usim_isaacsim.worlds import convert_world, parse_boxes
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,6 +80,20 @@ def test_indexed_residency_rejects_invalid_index(tmp_path, entry):
     index.write_text(json.dumps([entry]))
     with pytest.raises(ValueError):
         WorldResidency(None, index, '/Scene/Map', 60.0)
+
+
+def test_converted_world_composes_with_only_the_runner_physics_scene(tmp_path):
+    usd = pytest.importorskip('pxr.Usd')
+    physics = pytest.importorskip('pxr.UsdPhysics')
+    output = tmp_path / 'world.usda'
+    convert_world(ROOT / 'examples' / 'worlds' / 'corridor.world', output)
+    stage = usd.Stage.CreateInMemory()
+    runner = physics.Scene.Define(stage, '/physicsScene')
+    environment = stage.DefinePrim('/World/Environment')
+    assert environment.GetReferences().AddReference(str(output))
+
+    assert [p.GetPath() for p in stage.Traverse() if p.IsA(physics.Scene)] == [runner.GetPath()]
+    assert stage.GetPrimAtPath('/World/Environment/Ground/Body').HasAPI(physics.CollisionAPI)
 
 
 class WorldTest(unittest.TestCase):
