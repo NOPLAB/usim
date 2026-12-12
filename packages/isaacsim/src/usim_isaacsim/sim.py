@@ -110,6 +110,31 @@ def _pace(begin, elapsed, stop, max_seconds):
         stop.wait(remaining)
 
 
+class _PhysicsClock:
+    """Count explicit PhysX integrations, independent of Kit's render timer."""
+
+    def __init__(self, world):
+        self.world = world
+        self.dt = world.get_physics_dt()
+        self.steps = 0
+
+    @property
+    def seconds(self):
+        return self.steps * self.dt
+
+    def advance(self, *, render):
+        if render:
+            # The Kit render update can run more than one real PhysX substep.
+            before = self.world.current_time
+            self.world.step(render=True)
+            self.steps += max(0, round((self.world.current_time - before) / self.dt))
+        elif self.world.is_playing():
+            # SimulationContext.step(False) calls simulate(dt) once even when the
+            # native timer callback is delivered twice (observed with camera on).
+            self.world.step(render=False, update_fabric=True)
+            self.steps += 1
+
+
 class IsaacSimulator:
     """Blocking Isaac lifecycle; engine-specific scene paths remain constructor options."""
 
@@ -284,6 +309,7 @@ def _run(
             raise RuntimeError('robot URDF import failed')
 
         world = World(stage_units_in_meters=1.0, physics_dt=port.physics_dt, rendering_dt=1 / 30)
+        physics = _PhysicsClock(world)
         world_path = str(args.world.resolve())
         # A prim reference does not compose the source layer's render metadata.
         # Inverse-tonemapped content needs the same operator on the receiving stage.
@@ -409,7 +435,7 @@ def _run(
                             header.collider1,
                         )
                     ]
-                    contact_log.record(*paths, world.current_time, header.num_contact_data)
+                    contact_log.record(*paths, physics.seconds, header.num_contact_data)
 
             contact_subscription = (
                 get_physx_simulation_interface().subscribe_contact_report_events(on_contacts)
@@ -474,16 +500,15 @@ def _run(
                 lidar_points=args.lidar_vertical_angles is not None,
             )
         begin = time.monotonic()
-        simulation_begin = world.current_time
+        next_step_wall = begin
         print('USIM_ISAAC_RUNNING', flush=True)
         camera_period = 1 / args.camera_hz
-        next_camera = simulation_begin
+        next_camera = physics.seconds
         camera_wait_started = None
         last_preview = -math.inf
         last_completed_camera_time = -math.inf
-        last_scan = world.current_time if rtx_lidar is not None else -math.inf
+        last_scan = physics.seconds if rtx_lidar is not None else -math.inf
         scan_frames = 0
-        steps = 0
         camera_frames = 0
         driven_steps = 0
         peak_joint_velocity = [0.0] * len(wheel_indices)
@@ -494,17 +519,16 @@ def _run(
             and (args.max_seconds == 0 or time.monotonic() - begin < args.max_seconds)
         ):
             if args.real_time:
-                _pace(begin, world.current_time - simulation_begin, stop, args.max_seconds)
+                _pace(begin, next_step_wall - begin, stop, args.max_seconds)
                 if stop.is_set() or (
                     args.max_seconds and time.monotonic() - begin >= args.max_seconds
                 ):
                     break
+            step_wall = time.monotonic()
             if bridge is not None:
                 rclpy.spin_once(bridge, timeout_sec=0)
             motion = bridge.gate.sample() if bridge is not None else Velocity()
             command = (motion.linear, motion.angular)
-            if command != (0.0, 0.0):
-                driven_steps += 1
             velocity = wheel_velocities(*command, args.wheel_radius, args.wheel_separation)
             robot.apply_action(
                 ArticulationAction(
@@ -552,11 +576,11 @@ def _run(
             # Completed-image callbacks run during rendering. Copy their CPU snapshot
             # on this Kit thread before another update can replace borrowed arrays.
             render_time = time.monotonic()
-            capture = camera is not None and world.current_time >= next_camera
+            capture = camera is not None and physics.seconds >= next_camera
             if capture:
                 # Schedule attempts, not successful publishes. A miss still pumps Kit,
                 # but it cannot turn all subsequent physics steps into capture attempts.
-                slots = 1 + math.floor((world.current_time - next_camera) / camera_period)
+                slots = 1 + math.floor((physics.seconds - next_camera) / camera_period)
                 next_camera += slots * camera_period
             preview = not args.headless and render_time - last_preview >= 1 / port.preview_hz
             render = preview or capture
@@ -564,7 +588,13 @@ def _run(
                 camera.pause()
                 if capture:
                     camera.resume()
-            world.step(render=render and rtx_lidar is None)
+            previous_step = physics.steps
+            physics.advance(render=render and rtx_lidar is None)
+            # A slow render or startup stall must not cause a burst of future
+            # physics steps: their fresh ROS commands arrive in wall time.
+            next_step_wall = step_wall + max(1, physics.steps - previous_step) * physics.dt
+            if command != (0.0, 0.0):
+                driven_steps += physics.steps - previous_step
             if render and not args.headless and rtx_lidar is None:
                 last_preview = render_time
             if camera is not None and rtx_lidar is None:
@@ -575,8 +605,7 @@ def _run(
                     max(old, abs(float(new)))
                     for old, new in zip(peak_joint_velocity, joint_velocity)
                 ]
-            steps += 1
-            if contact_log is not None:
+            if contact_log is not None and physics.steps != previous_step:
                 contact_log.tick()
             position, orientation = robot.get_world_pose()
             yaw = math.atan2(
@@ -588,7 +617,7 @@ def _run(
             stamp = None
             if bridge is not None:
                 state = RobotState(
-                    sim_time=world.current_time,
+                    sim_time=physics.seconds,
                     position=tuple(float(v) for v in position),
                     orientation_xyzw=tuple(float(orientation[i]) for i in (1, 2, 3, 0)),
                     velocity=Velocity(
@@ -598,7 +627,7 @@ def _run(
                 )
                 stamp = bridge.publish_state(state)
             if rtx_lidar is not None:
-                scan_due = world.current_time - last_scan >= 1 / args.lidar_hz
+                scan_due = physics.seconds + 1e-12 >= last_scan + 1 / args.lidar_hz
                 if render or scan_due:
                     cloud = rtx_lidar.capture(position, orientation)
                     if render and not args.headless:
@@ -606,12 +635,12 @@ def _run(
                     if camera is not None:
                         camera.pause()
                     if scan_due:
-                        last_scan = world.current_time
+                        last_scan = physics.seconds
                     if cloud is not None:
                         if bridge is not None:
                             bridge.publish_points(stamp, *cloud)
                         scan_frames += 1
-            elif query is not None and world.current_time - last_scan >= 1 / args.lidar_hz:
+            elif query is not None and physics.seconds + 1e-12 >= last_scan + 1 / args.lidar_hz:
                 if args.lidar_vertical_angles is not None:
                     points = _lidar_points(
                         query, position, orientation, args, port.robot_prim_path
@@ -632,7 +661,7 @@ def _run(
                             range_max=args.lidar_max_range,
                             scan_time=1 / args.lidar_hz,
                         )
-                last_scan = world.current_time
+                last_scan = physics.seconds
                 scan_frames += 1
             if camera is not None and capture:
                 frame = camera.get_current_frame(clone=True)
@@ -684,7 +713,7 @@ def _run(
         if contact_log is not None:
             contact_payload = contact_log.save(port.contact_out)
             contacts_saved = True
-        complete = steps and (not args.camera_enabled or camera_frames)
+        complete = physics.steps and (not args.camera_enabled or camera_frames)
         status = 'finished' if complete else 'incomplete'
         if stop is not None and stop.is_set():
             status = 'stopped'
@@ -692,10 +721,10 @@ def _run(
             json.dumps(
                 {
                     'status': status,
-                    'physics_steps': steps,
+                    'physics_steps': physics.steps,
                     'camera_frames': camera_frames,
                     'scan_frames': scan_frames,
-                    'sim_seconds': world.current_time - simulation_begin,
+                    'sim_seconds': physics.seconds,
                     'physics_only': not args.camera_enabled,
                     'command_count': bridge.command_count if bridge is not None else 0,
                     'motor_requests': bridge.motor_requests if bridge is not None else 0,

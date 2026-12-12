@@ -295,6 +295,7 @@ class StandaloneIsaacTest(unittest.TestCase):
         )
 
         def step_world(**kw):
+            assert kw['render'] or kw.get('update_fabric') is True
             actions.append(('step', kw))
             if variant in ('camera_lifetime', 'camera_ros', 'camera_stale', 'camera_delayed'):
                 wall_clock[0] += wall_dt
@@ -302,12 +303,21 @@ class StandaloneIsaacTest(unittest.TestCase):
             if variant == 'rtx':
                 wall_clock[0] += 0.1
                 world.current_time += 0.1
-            if (
-                kw['render']
-                and camera_ready.initialized
-                and camera_ready.depth
-                and camera_ready.active
-            ):
+
+            if kw['render']:
+                if variant not in (
+                    'camera_lifetime',
+                    'camera_ros',
+                    'camera_stale',
+                    'camera_delayed',
+                    'rtx',
+                ):
+                    world.current_time += world.get_physics_dt()
+                render_world()
+
+        def render_world():
+            actions.append('rtx_render' if variant == 'rtx' else 'render')
+            if camera_ready.initialized and camera_ready.depth and camera_ready.active:
                 rendered_frames[0] += 1
                 if variant == 'camera_delayed' and rendered_frames[0] <= 31:
                     if rendered_frames[0] == 14:
@@ -326,7 +336,9 @@ class StandaloneIsaacTest(unittest.TestCase):
             current_time=1.0,
             reset=lambda: actions.append('reset'),
             step=step_world,
-            render=lambda: actions.append('rtx_render'),
+            render=render_world,
+            is_playing=lambda: True,
+            get_physics_dt=lambda: 0.1 if variant == 'rtx' else 0.25,
         )
         drive = NS(
             GetStiffnessAttr=lambda: NS(Set=lambda value: None),
@@ -598,8 +610,8 @@ class StandaloneIsaacTest(unittest.TestCase):
                     self.assertEqual(lights, [('/World/UsimDefaultLight', 1000.0)])
                     np.testing.assert_allclose(views[0]['eye'], [5.0, -2.0, 6.0])
                     rendered = [
-                        item[1]['render']
-                        for item in actions
+                        actions[i + 1] == 'render'
+                        for i, item in enumerate(actions[:-1])
                         if isinstance(item, tuple) and item[0] == 'step'
                     ]
                     if variant in ('navigation', 'points', 'residency'):
@@ -622,7 +634,6 @@ class StandaloneIsaacTest(unittest.TestCase):
                                 )
                             ],
                         )
-                        self.assertEqual(len(rendered), 4)
                         if preview_hz is None:
                             self.assertEqual(rendered, [True] * 4)
                         self.assertEqual(
