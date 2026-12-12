@@ -17,13 +17,11 @@ class _World:
     def is_playing(self):
         return self.playing
 
-    def step(self, *, render, update_fabric):
+    def step(self, *, render, update_fabric=False):
         self.calls.append(('step', render, update_fabric))
         # Camera-on Isaac 6.1 can report two timer callbacks for one simulate().
-        self.current_time += 2 * self.get_physics_dt()
-
-    def render(self):
-        self.calls.append(('render',))
+        if self.playing:
+            self.current_time += 2 * self.get_physics_dt()
 
 
 def test_rendering_does_not_change_physics_clock():
@@ -31,12 +29,11 @@ def test_rendering_does_not_change_physics_clock():
     clock = _PhysicsClock(world)
     for render in (False, True, False):
         clock.advance(render=render)
-    assert clock.steps == 3
-    assert clock.seconds == pytest.approx(3 / 60)
+    assert clock.steps == 4
+    assert clock.seconds == pytest.approx(4 / 60)
     assert world.calls == [
         ('step', False, True),
-        ('step', False, True),
-        ('render',),
+        ('step', True, False),
         ('step', False, True),
     ]
 
@@ -46,5 +43,5 @@ def test_paused_gui_can_render_without_advancing_motion_clock():
     world.playing = False
     clock = _PhysicsClock(world)
     clock.advance(render=True)
-    assert world.calls == [('render',)]
+    assert world.calls == [('step', True, False)]
     assert clock.seconds == 0

@@ -295,7 +295,7 @@ class StandaloneIsaacTest(unittest.TestCase):
         )
 
         def step_world(**kw):
-            assert kw == {'render': False, 'update_fabric': True}
+            assert kw['render'] or kw.get('update_fabric') is True
             actions.append(('step', kw))
             if variant in ('camera_lifetime', 'camera_ros', 'camera_stale', 'camera_delayed'):
                 wall_clock[0] += wall_dt
@@ -303,6 +303,17 @@ class StandaloneIsaacTest(unittest.TestCase):
             if variant == 'rtx':
                 wall_clock[0] += 0.1
                 world.current_time += 0.1
+
+            if kw['render']:
+                if variant not in (
+                    'camera_lifetime',
+                    'camera_ros',
+                    'camera_stale',
+                    'camera_delayed',
+                    'rtx',
+                ):
+                    world.current_time += world.get_physics_dt()
+                render_world()
 
         def render_world():
             actions.append('rtx_render' if variant == 'rtx' else 'render')

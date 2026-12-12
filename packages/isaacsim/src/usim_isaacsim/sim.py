@@ -123,14 +123,16 @@ class _PhysicsClock:
         return self.steps * self.dt
 
     def advance(self, *, render):
-        # Isaac 6.1 may deliver two timer callbacks for one manual integration.
-        # A combined Kit update can also perform multiple integrations. Use one
-        # manual step and a separate render-only update so neither can skew /clock.
-        if self.world.is_playing():
-            self.steps += 1
-            self.world.step(render=False, update_fabric=True)
         if render:
-            self.world.render()
+            # The Kit render update can run more than one real PhysX substep.
+            before = self.world.current_time
+            self.world.step(render=True)
+            self.steps += max(0, round((self.world.current_time - before) / self.dt))
+        elif self.world.is_playing():
+            # SimulationContext.step(False) calls simulate(dt) once even when the
+            # native timer callback is delivered twice (observed with camera on).
+            self.world.step(render=False, update_fabric=True)
+            self.steps += 1
 
 
 class IsaacSimulator:
@@ -498,6 +500,7 @@ def _run(
                 lidar_points=args.lidar_vertical_angles is not None,
             )
         begin = time.monotonic()
+        next_step_wall = begin
         print('USIM_ISAAC_RUNNING', flush=True)
         camera_period = 1 / args.camera_hz
         next_camera = physics.seconds
@@ -516,11 +519,12 @@ def _run(
             and (args.max_seconds == 0 or time.monotonic() - begin < args.max_seconds)
         ):
             if args.real_time:
-                _pace(begin, physics.seconds, stop, args.max_seconds)
+                _pace(begin, next_step_wall - begin, stop, args.max_seconds)
                 if stop.is_set() or (
                     args.max_seconds and time.monotonic() - begin >= args.max_seconds
                 ):
                     break
+            step_wall = time.monotonic()
             if bridge is not None:
                 rclpy.spin_once(bridge, timeout_sec=0)
             motion = bridge.gate.sample() if bridge is not None else Velocity()
@@ -586,6 +590,9 @@ def _run(
                     camera.resume()
             previous_step = physics.steps
             physics.advance(render=render and rtx_lidar is None)
+            # A slow render or startup stall must not cause a burst of future
+            # physics steps: their fresh ROS commands arrive in wall time.
+            next_step_wall = step_wall + max(1, physics.steps - previous_step) * physics.dt
             if command != (0.0, 0.0):
                 driven_steps += physics.steps - previous_step
             if render and not args.headless and rtx_lidar is None:
